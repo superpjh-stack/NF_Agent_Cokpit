@@ -1,153 +1,142 @@
-import {apiPath} from '../apiPath';
 import {useCallback,useEffect,useRef,useState} from 'react';
-const callsAgent = (text:string)=>!!text.trim();
+import {apiPath} from '../apiPath';
+import {VoiceConversation,type ConversationState} from '../voice/conversation';
+import {contextText,inputSettings,type Turn,type VoiceProfile,voiceProfiles} from '../voice/policy';
 
-export type RealtimeVoiceState='idle'|'permission'|'connecting'|'listening'|'speaking'|'responding'|'answering'|'error';
-type Turn={role:'user'|'assistant';text:string};
+export type RealtimeVoiceState='idle'|'permission'|'connecting'|'reconnecting'|ConversationState|'error';
+type Context={research:string;messages:Turn[]};
 
-export function useRealtimeVoice(token:string,lot:string,onTurn:(turn:Turn)=>void,onEvidence:(name:string,output:string)=>void){
- const [state,setState]=useState<RealtimeVoiceState>('idle'),[error,setError]=useState(''),[muted,setMuted]=useState(false),[needsPlay,setNeedsPlay]=useState(false);
- const pc=useRef<RTCPeerConnection|null>(null),channel=useRef<RTCDataChannel|null>(null),media=useRef<MediaStream|null>(null),audio=useRef<HTMLAudioElement|null>(null),epoch=useRef(0);
- const requests=useRef(new Set<AbortController>());
- const turnEpoch=useRef(0), requestedTurn=useRef(0);
- const responseTurns=useRef(new Map<string,number>());
- const voiceHistory=useRef<Turn[]>([]);
- const toolCalls=useRef(new Set<string>());
- const toolOutputs=useRef(new Map<string,{name:string;output:string}>());
- const toolsInResponse=useRef(0);
- const responseActive=useRef(false),queuedResponse=useRef(false);
- function requestResponse(){
-  if(responseActive.current){queuedResponse.current=true;return}
-  if(channel.current?.readyState==='open'){responseActive.current=true;requestedTurn.current=turnEpoch.current;queuedResponse.current=false;channel.current.send(JSON.stringify({type:'response.create'}))}
- }
- const assistantText=useRef(''),callback=useRef(onTurn);callback.current=onTurn;
- const evidenceCallback=useRef(onEvidence);evidenceCallback.current=onEvidence;
+export function useRealtimeVoice(token:string,lot:string,onTurn:(turn:Turn)=>void,onEvidence:(name:string,output:string)=>void,context:Context={research:'',messages:[]}){
+ const [state,setState]=useState<RealtimeVoiceState>('idle'),[error,setError]=useState('');
+ const [muted,setMuted]=useState(false),[needsPlay,setNeedsPlay]=useState(false);
+ const [profile,setProfileState]=useState<VoiceProfile>('normal'),[latency,setLatency]=useState<number|null>(null);
+ const settings=useRef({token,lot,context,onTurn,onEvidence,profile});settings.current={token,lot,context,onTurn,onEvidence,profile};
+ const history=useRef<Turn[]>([]),engine=useRef<VoiceConversation|null>(null);
+ const pc=useRef<RTCPeerConnection|null>(null),channel=useRef<RTCDataChannel|null>(null),media=useRef<MediaStream|null>(null),audio=useRef<HTMLAudioElement|null>(null);
+ const epoch=useRef(0),wanted=useRef(false),mutedRef=useRef(false),audible=useRef(false),retries=useRef(0);
+ const retryTimer=useRef<ReturnType<typeof setTimeout>|null>(null),disconnectTimer=useRef<ReturnType<typeof setTimeout>|null>(null),connectTimer=useRef<ReturnType<typeof setTimeout>|null>(null);
+ const requests=useRef(new Set<AbortController>()),startRef=useRef<(resume?:boolean)=>Promise<void>>(async()=>{});
+ const contextItem=useRef('');
  const supported=window.isSecureContext&&!!navigator.mediaDevices?.getUserMedia&&typeof RTCPeerConnection!=='undefined';
-
- const stop=useCallback(()=>{
-  voiceHistory.current=[];turnEpoch.current++;responseTurns.current.clear();epoch.current++;responseActive.current=false;queuedResponse.current=false;
+ function send(event:Record<string,unknown>){if(channel.current?.readyState==='open')channel.current.send(JSON.stringify(event))}
+ function clearTimers(){
+  for(const ref of [retryTimer,disconnectTimer,connectTimer]){if(ref.current)clearTimeout(ref.current);ref.current=null}
+ }
+ const release=useCallback(()=>{
+  clearTimers();epoch.current++;engine.current?.close();engine.current=null;
   requests.current.forEach(request=>request.abort());requests.current.clear();
-  channel.current?.close();channel.current=null;
-  pc.current?.close();pc.current=null;
-  media.current?.getTracks().forEach(t=>t.stop());media.current=null;
+  channel.current?.close();channel.current=null;pc.current?.close();pc.current=null;
+  media.current?.getTracks().forEach(track=>track.stop());media.current=null;
   if(audio.current){audio.current.pause();audio.current.srcObject=null;audio.current.remove()}audio.current=null;
-  assistantText.current='';toolCalls.current.clear();toolOutputs.current.clear();toolsInResponse.current=0;setMuted(false);setNeedsPlay(false);setError('');setState('idle');
+  audible.current=false;contextItem.current='';
  },[]);
- useEffect(()=>()=>stop(),[stop]);
- useEffect(()=>{stop()},[token,lot,stop]);
-
- const play=useCallback(async()=>{if(!audio.current)return;try{await audio.current.play();setNeedsPlay(false)}catch{setNeedsPlay(true);setError('소리가 준비됐습니다. 재생을 눌러 주세요.')}},[]);
- function finishAssistant(text?:string){const final=(text||assistantText.current).trim();assistantText.current='';if(final){voiceHistory.current=[...voiceHistory.current,{role:'assistant' as const,text:final}].slice(-12);callback.current({role:'assistant',text:final})}}
- async function runTool(name:string,callId:string,argumentsText:string,run:number){
-  if(run!==epoch.current||!callId||toolCalls.current.has(callId))return;toolCalls.current.add(callId);toolsInResponse.current++;
-  const turn=turnEpoch.current;
-  let args:Record<string,unknown>={};
-  try{args=JSON.parse(argumentsText||'{}') as Record<string,unknown>}catch{args={}}
-  let output:string;
-  const request=new AbortController();requests.current.add(request);
-  try{
-   const response=await fetch(apiPath('/api/realtime/tool'),{signal:request.signal,method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify({name,arguments:name === "analyze_manufacturing_question" ? {...args, lot_id:lot || null, history:voiceHistory.current} : args})});
-   const payload=await response.json().catch(()=>({}));
-   if(!response.ok)throw new Error(String(payload.detail||'제조 데이터 조회에 실패했습니다.'));
-   output=String(payload.output||JSON.stringify({error:'빈 도구 응답'}));
-  }catch(e){output=JSON.stringify({error:(e as Error).message})}finally{requests.current.delete(request)}
-  if(run!==epoch.current||turn!==turnEpoch.current)return;
-  toolOutputs.current.set(callId,{name,output});
+ const stop=useCallback(()=>{
+  wanted.current=false;release();retries.current=0;mutedRef.current=false;
+  setMuted(false);setNeedsPlay(false);setError('');setState('idle');
+ },[release]);
+ const clearHistory=useCallback(()=>{stop();history.current=[]},[stop]);
+ useEffect(()=>()=>{wanted.current=false;release()},[release]);
+ useEffect(()=>{clearHistory()},[token,clearHistory]);
+ function fail(message:string){wanted.current=false;release();setError(message);setState('error')}
+ function reconnect(){
+  if(!wanted.current)return;
+  if(retries.current>=2){fail('연결을 복구하지 못했습니다. 대화 내용은 유지되어 있으니 다시 시작해 주세요.');return}
+  const delay=[1000,3000][retries.current++];release();setNeedsPlay(false);setState('reconnecting');
+  retryTimer.current=setTimeout(()=>{retryTimer.current=null;if(wanted.current)void startRef.current(true)},delay);
  }
- async function finishResponse(run:number){
-  const turn=turnEpoch.current;
-  if(run!==epoch.current)return;
-  finishAssistant();
-  if(toolsInResponse.current){
-   setState('responding');
-   while(run===epoch.current&&turn===turnEpoch.current&&toolsInResponse.current){
-    const pending=[...toolCalls.current].filter(id=>toolOutputs.current.has(id));
-    if(!pending.length){await new Promise(resolve=>setTimeout(resolve,20));continue}
-    const dc=channel.current;
-    if(!dc||dc.readyState!=='open')return;
-    for(const id of pending){
-     const item=toolOutputs.current.get(id)!;toolOutputs.current.delete(id);toolCalls.current.delete(id);toolsInResponse.current--;
-     evidenceCallback.current(item.name,item.output);
-     dc.send(JSON.stringify({type:'conversation.item.create',item:{type:'function_call_output',call_id:id,output:item.output}}));
-    }
-   }
-   if(run===epoch.current&&turn===turnEpoch.current)requestResponse();
-   return;
-  }
-  if(queuedResponse.current){requestResponse();return}
-  setState('listening');
+ const play=useCallback(async()=>{
+  if(!audio.current)return;
+  try{await audio.current.play();audible.current=true;setNeedsPlay(false);setError('')}
+  catch{audible.current=false;setNeedsPlay(true);setError('소리를 재생하려면 음성 재생을 눌러 주세요.')}
+ },[]);
+ function sendContext(){
+  if(channel.current?.readyState!=='open')return;
+  if(contextItem.current)send({type:'conversation.item.delete',item_id:contextItem.current});
+  contextItem.current=`ctx_${Date.now()}_${epoch.current}`;
+  const value=settings.current;
+  send({type:'conversation.item.create',item:{id:contextItem.current,type:'message',role:'user',content:[{type:'input_text',text:contextText(value.context.research,value.context.messages,history.current,value.lot)}]}});
  }
- function handleEvent(raw:string,run:number){
-  if(run!==epoch.current)return;
-  try{
-   const event=JSON.parse(raw) as Record<string,unknown>,type=String(event.type||'');
-   const responseId=String(event.response_id||'');
-   if(responseId&&responseTurns.current.has(responseId)&&responseTurns.current.get(responseId)!==turnEpoch.current)return;
-   if(type==='input_audio_buffer.speech_started'){
-    turnEpoch.current++;queuedResponse.current=false;assistantText.current='';
-    requests.current.forEach(request=>request.abort());requests.current.clear();
-    const dc=channel.current;
-    if(dc?.readyState==='open'){
-     if(responseActive.current)dc.send(JSON.stringify({type:'response.cancel'}));
-     dc.send(JSON.stringify({type:'output_audio_buffer.clear'}));
-     for(const id of toolCalls.current)if(!toolOutputs.current.has(id))dc.send(JSON.stringify({type:'conversation.item.create',item:{type:'function_call_output',call_id:id,output:JSON.stringify({cancelled:true})}}));
-    }
-    toolCalls.current.clear();toolOutputs.current.clear();toolsInResponse.current=0;
-    setState('speaking');
-   }
-   else if(type==='input_audio_buffer.speech_stopped')setState('responding');
-   else if(type==='conversation.item.input_audio_transcription.completed'){
-    const transcript=String(event.transcript||'').trim();
-    if(transcript&&callsAgent(transcript)){
-     voiceHistory.current=[...voiceHistory.current,{role:'user' as const,text:transcript}].slice(-12);
-     callback.current({role:'user',text:transcript});
-     requestResponse();
-    }else{
-     if(event.item_id&&channel.current?.readyState==='open')channel.current.send(JSON.stringify({type:'conversation.item.delete',item_id:event.item_id}));
-     if(!responseActive.current)setState('listening');
-    }
-   }else if(type==='response.created'){
-    const response=event.response as {id?:string}|undefined;
-    if(response?.id)responseTurns.current.set(response.id,requestedTurn.current);
-    responseActive.current=true;
-    if(requestedTurn.current===turnEpoch.current)setState('responding');
-   }
-   else if(type==='response.output_audio.delta'){setState('answering')}
-   else if(type==='response.output_audio_transcript.delta'){setState('answering');assistantText.current+=String(event.delta||'')}
-   else if(type==='response.output_audio_transcript.done')finishAssistant(String(event.transcript||''));
-   else if(type==='response.function_call_arguments.done')void runTool(String(event.name||''),String(event.call_id||''),String(event.arguments||'{}'),run);
-   else if(type==='response.done'){
-    responseActive.current=false;
-    const response=event.response as {id?:string}|undefined;
-    const old=response?.id ? responseTurns.current.get(response.id)!==turnEpoch.current : requestedTurn.current!==turnEpoch.current;
-    if(old){if(queuedResponse.current)requestResponse();return}
-    void finishResponse(run);
-   }
-   else if(type==='error'){const detail=event.error as Record<string,unknown>|undefined;if(detail?.code==='response_cancel_not_active')return;stop();setError(String(detail?.message||'실시간 음성 연결에 문제가 생겼습니다.'));setState('error')}
-  }catch{/* Ignore unknown provider events; audio continues over WebRTC. */}
- }
- async function start(){
-  if(state!=='idle'&&state!=='error')return;
-  stop();const run=epoch.current;setError('');
-  if(!supported){setError('이 브라우저에서는 실시간 마이크를 사용할 수 없습니다. HTTPS 또는 localhost에서 열어 주세요.');setState('error');return}
-  setState('permission');
+ function applyProfile(value:VoiceProfile){send({type:'session.update',session:{type:'realtime',audio:{input:inputSettings(value)}}})}
+ function setProfile(value:VoiceProfile){setProfileState(value);settings.current.profile=value;applyProfile(value)}
+ useEffect(()=>{if(channel.current?.readyState==='open')sendContext()},[context.research,context.messages.map(x=>x.text).join('\n')]);
+ const lastLot=useRef(lot);
+ useEffect(()=>{
+  if(lastLot.current===lot)return;lastLot.current=lot;
+  if(wanted.current){release();setState('reconnecting');void startRef.current(true)}
+ },[lot,release]);
+ async function start(resume=false){
+  if(!resume&&wanted.current)return;
+  if(!resume){retries.current=0;mutedRef.current=false;setMuted(false)}
+  release();wanted.current=true;setError('');setNeedsPlay(false);const run=epoch.current;
+  if(!supported){fail('이 브라우저에서는 실시간 마이크를 사용할 수 없습니다. HTTPS 또는 localhost에서 열어 주세요.');return}
+  setState(resume?'reconnecting':'permission');
   try{
    const stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
-   if(run!==epoch.current){stream.getTracks().forEach(t=>t.stop());return}media.current=stream;
+   if(run!==epoch.current||!wanted.current){stream.getTracks().forEach(track=>track.stop());return}
+   media.current=stream;stream.getAudioTracks().forEach(track=>{track.enabled=!mutedRef.current});
    const peer=new RTCPeerConnection();pc.current=peer;
    const player=document.createElement('audio');player.autoplay=true;player.setAttribute('playsinline','');audio.current=player;
-   peer.ontrack=e=>{if(run!==epoch.current)return;player.srcObject=e.streams[0];void play()};
-   peer.onconnectionstatechange=()=>{if(run!==epoch.current)return;if(['failed','disconnected'].includes(peer.connectionState)){stop();setError('실시간 음성 연결이 끊겼습니다. 다시 시작해 주세요.');setState('error')}else if(peer.connectionState==='connected')setState('listening')};
-   stream.getTracks().forEach(t=>peer.addTrack(t,stream));
-   const dc=peer.createDataChannel('oai-events');channel.current=dc;dc.onmessage=e=>handleEvent(String(e.data),run);dc.onopen=()=>{if(run===epoch.current)setState('listening')};
-   setState('connecting');const offer=await peer.createOffer();if(run!==epoch.current)return;await peer.setLocalDescription(offer);if(run!==epoch.current)return;
-   const params=new URLSearchParams();if(lot)params.set('lot_id',lot);
+   peer.ontrack=event=>{if(run!==epoch.current)return;player.srcObject=event.streams[0];void play()};
+   peer.onconnectionstatechange=()=>{
+    if(run!==epoch.current)return;
+    if(peer.connectionState==='failed'){reconnect();return}
+    if(peer.connectionState==='disconnected'){
+     setState('reconnecting');
+     if(!disconnectTimer.current)disconnectTimer.current=setTimeout(()=>{disconnectTimer.current=null;reconnect()},2000);
+    }else if(peer.connectionState==='connected'){
+     if(disconnectTimer.current)clearTimeout(disconnectTimer.current);disconnectTimer.current=null;
+     if(channel.current?.readyState==='open')setState('listening');
+    }
+   };
+   stream.getTracks().forEach(track=>peer.addTrack(track,stream));
+   const dc=peer.createDataChannel('oai-events');channel.current=dc;
+   engine.current=new VoiceConversation({
+    send,state:setState,turn:turn=>settings.current.onTurn(turn),memory:turns=>{history.current=turns},
+    evidence:(name,output)=>settings.current.onEvidence(name,output),
+    error:fail,duck:value=>{if(audio.current)audio.current.volume=value?0.25:1},
+    canHear:()=>audible.current,latency:ms=>setLatency(Math.round(ms)),
+    tool:async(name,args,turns,signal)=>{
+     const abort=new AbortController();requests.current.add(abort);
+     const cancel=()=>abort.abort();signal.addEventListener('abort',cancel,{once:true});
+     const timeout=setTimeout(()=>abort.abort(),45000);
+     try{
+      if(signal.aborted)abort.abort();
+      const selected=settings.current;
+      const analysisHistory=[...selected.context.messages.slice(-6),...(selected.context.research?[{role:'user' as const,text:'연구노트 참고자료(샘플·창작 초안): '+selected.context.research.slice(0,10000)}]:[]),...turns.slice(-5)];
+      const body=name==='analyze_manufacturing_question'?{...args,lot_id:args.lot_id??(selected.lot||null),history:analysisHistory}:args;
+      const response=await fetch(apiPath('/api/realtime/tool'),{signal:abort.signal,method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+selected.token},body:JSON.stringify({name,arguments:body})});
+      const payload=await response.json().catch(()=>({}));
+      if(!response.ok)throw new Error(typeof payload.detail==='string'?payload.detail:'자료를 조회하지 못했습니다.');
+      return String(payload.output||JSON.stringify({error:'빈 조회 응답'}));
+     }finally{clearTimeout(timeout);signal.removeEventListener('abort',cancel);requests.current.delete(abort)}
+    },
+   },history.current);
+   dc.onmessage=event=>{if(run!==epoch.current)return;try{engine.current?.handle(JSON.parse(String(event.data)))}catch{fail('음성 이벤트를 처리하지 못했습니다. 다시 연결해 주세요.')}};
+   dc.onopen=()=>{
+    if(run!==epoch.current)return;
+    if(connectTimer.current)clearTimeout(connectTimer.current);connectTimer.current=null;
+    applyProfile(settings.current.profile);sendContext();setState('listening');
+   };
+   dc.onclose=()=>{if(run===epoch.current&&wanted.current)reconnect()};
+   setState(resume?'reconnecting':'connecting');
+   connectTimer.current=setTimeout(()=>{if(run===epoch.current)reconnect()},30000);
+   const offer=await peer.createOffer();if(run!==epoch.current)return;
+   await peer.setLocalDescription(offer);if(run!==epoch.current)return;
+   const params=new URLSearchParams();if(settings.current.lot)params.set('lot_id',settings.current.lot);
    const request=new AbortController();requests.current.add(request);
-   const response=await fetch(apiPath('/api/realtime/session')+(params.size?'?'+params:''),{signal:request.signal,method:'POST',headers:{'Content-Type':'application/sdp',Authorization:'Bearer '+token},body:offer.sdp});
-   const answer=await response.text();requests.current.delete(request);if(!response.ok){let message='실시간 음성 세션을 시작하지 못했습니다.';try{message=JSON.parse(answer).detail||message}catch{}throw new Error(message)}
-   if(run!==epoch.current)return;await peer.setRemoteDescription({type:'answer',sdp:answer});
-  }catch(e){if(run===epoch.current){const message=(e as Error).name==='NotAllowedError'?'마이크 권한을 허용해 주세요.':(e as Error).message;stop();setError(message);setState('error')}}
+   const response=await fetch(apiPath('/api/realtime/session')+(params.size?'?'+params:''),{signal:request.signal,method:'POST',headers:{'Content-Type':'application/sdp',Authorization:'Bearer '+settings.current.token},body:offer.sdp});
+   const answer=await response.text();requests.current.delete(request);
+   if(run!==epoch.current)return;
+   if(!response.ok){let message='실시간 음성 세션을 시작하지 못했습니다.';try{message=JSON.parse(answer).detail||message}catch{/* Keep safe fallback. */}fail(message);return}
+   await peer.setRemoteDescription({type:'answer',sdp:answer});
+  }catch(e){
+   if(run!==epoch.current)return;
+   if((e as Error).name==='NotAllowedError')fail('마이크 권한을 허용해 주세요.');
+   else if((e as Error).name==='NotFoundError')fail('사용할 마이크를 찾지 못했습니다.');
+   else reconnect();
+  }
  }
- function toggleMute(){const next=!muted;media.current?.getAudioTracks().forEach(t=>{t.enabled=!next});setMuted(next)}
- return {state,error,muted,needsPlay,supported,start,stop,toggleMute,play,active:!['idle','error'].includes(state)};
+ startRef.current=start;
+ function toggleMute(){mutedRef.current=!mutedRef.current;media.current?.getAudioTracks().forEach(track=>{track.enabled=!mutedRef.current});setMuted(mutedRef.current)}
+ return {state,error,muted,needsPlay,supported,profile,profiles:voiceProfiles,setProfile,latency,start:()=>start(false),stop,clearHistory,toggleMute,play,active:!['idle','error'].includes(state)};
 }

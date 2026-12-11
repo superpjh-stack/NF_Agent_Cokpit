@@ -70,5 +70,5 @@ def test_realtime_uses_needs_food_read_only_tools(tmp_path, monkeypatch):
         )
         assert response.status_code == 200
         names = {tool['name'] for tool in captured['session']['tools']}
-        assert names == {'analyze_manufacturing_question'}
+        assert names == {'analyze_manufacturing_question','get_inventory_status','get_lot_trace','get_process_measurements','get_shipment_readiness','get_fermentation_status','get_ccp_deviations','search_knowledge'}
         assert 'list_tags' not in names

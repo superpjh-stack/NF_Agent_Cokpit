@@ -61,5 +61,5 @@ def test_realtime_disables_automatic_response(client,monkeypatch):
     result=client.post('/api/realtime/session',content='fake-offer',headers={'Content-Type':'application/sdp','Authorization':'Bearer test-code'})
     assert result.status_code==200
     detection=captured['audio']['input']['turn_detection']
-    assert detection['create_response'] is False and detection['interrupt_response'] is True
+    assert detection['create_response'] is False and detection['interrupt_response'] is False
     assert '니즈' in captured['instructions']

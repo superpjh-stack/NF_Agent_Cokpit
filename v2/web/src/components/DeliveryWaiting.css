@@ -7,3 +7,5 @@
 @media(prefers-reduced-motion:reduce){.delivery-waiting{transition:opacity .15s ease;transform:none!important}.delivery-waiting *{animation:none!important}.delivery-trail{display:none}}
 
 .delivery-sound{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;margin-left:5px;padding:0;border:0;border-radius:50%;background:transparent;color:#81947a;cursor:pointer}.delivery-sound:hover{background:#edf3e7;color:#35533d}.delivery-sound:focus-visible{outline:2px solid #64855b;outline-offset:2px}
+
+.delivery-waiting.is-paused *{animation-play-state:paused!important}.delivery-caption{flex-wrap:wrap;white-space:normal}.delivery-caption>button:not(.delivery-sound){font-size:11px;border:0;background:transparent;color:inherit;padding:4px}

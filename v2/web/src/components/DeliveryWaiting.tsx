@@ -5,22 +5,24 @@ import {CargoMark,deliveryCargo,cargoLabels} from './deliveryTheme';
 import './DeliveryWaiting.css';
 
 /** A small waiting indicator, not a measure of request progress. */
-export default function DeliveryWaiting({active,audible=true,question=''}:{active:boolean;audible?:boolean;question?:string}){
+export default function DeliveryWaiting({active,audible=true,question='',onCancel}:{active:boolean;audible?:boolean;question?:string;onCancel?:()=>void}){
+ const [paused,setPaused]=useState(false),[longWait,setLongWait]=useState(false);
+ useEffect(()=>{setPaused(false);setLongWait(false);if(!active)return;const timer=setTimeout(()=>setLongWait(true),15000);return()=>clearTimeout(timer)},[active]);
  const cargo=deliveryCargo(question);
  const [visible,setVisible]=useState(active);
  const [sound,setSound]=useState(deliverySoundEnabled);
  useEffect(()=>{
-  const sync=()=>{if(active&&audible&&sound&&!document.hidden)startDeliveryAudio();else stopDeliveryAudio()};
+  const sync=()=>{if(active&&audible&&sound&&!paused&&!document.hidden)startDeliveryAudio();else stopDeliveryAudio()};
   sync();document.addEventListener('visibilitychange',sync);
   return()=>{document.removeEventListener('visibilitychange',sync);stopDeliveryAudio()};
- },[active,audible,sound]);
+ },[active,audible,sound,paused]);
  useEffect(()=>{
   if(active){setVisible(true);return}
   const timer=setTimeout(()=>setVisible(false),480);
   return()=>clearTimeout(timer);
  },[active]);
  if(!visible)return null;
- return <div className={"delivery-waiting"+(active?"":" is-leaving")} role={active?"status":undefined} aria-hidden={!active||undefined} aria-label="답변을 준비하고 있습니다. 자료와 근거를 확인 중입니다.">
+ return <div className={"delivery-waiting"+(paused?" is-paused":"")+(active?"":" is-leaving")} role={active?"status":undefined} aria-hidden={!active||undefined} aria-label="답변을 준비하고 있습니다. 자료와 근거를 확인 중입니다.">
   <span className="delivery-scene" aria-hidden="true">
    <span className="delivery-vehicle" data-cargo={cargo}><span className="delivery-trail"/>
    <svg className="delivery-rider" viewBox="0 0 48 40" fill="none" xmlns="http://www.w3.org/2000/svg">
@@ -39,6 +41,6 @@ export default function DeliveryWaiting({active,audible=true,question=''}:{activ
     <path d="M40 23h2" stroke="#efce83" strokeWidth="2" strokeLinecap="round"/>
    </svg></span>
   </span>
-  <span className="delivery-caption">답변 배달 중<span className="delivery-dots" aria-hidden="true"><i/><i/><i/></span><button type="button" className="delivery-sound" disabled={!active} aria-label={sound?'바이크 소리 끄기':'바이크 소리 켜기'} aria-pressed={sound} title={sound?'바이크 소리 끄기':'바이크 소리 켜기'} onClick={()=>{const next=!sound;rememberDeliverySound(next);if(next)primeDeliveryAudio();else stopDeliveryAudio();setSound(next)}}>{sound?<Volume2 size={13}/>:<VolumeX size={13}/>}</button></span>
+  <span className="delivery-caption">{longWait?'근거를 조금 더 확인하고 있어요':'답변 배달 중'}<span className="delivery-dots" aria-hidden="true"><i/><i/><i/></span><button type="button" className="delivery-sound" disabled={!active} aria-label={sound?'바이크 소리 끄기':'바이크 소리 켜기'} aria-pressed={sound} title={sound?'바이크 소리 끄기':'바이크 소리 켜기'} onClick={()=>{const next=!sound;rememberDeliverySound(next);if(next)primeDeliveryAudio();else stopDeliveryAudio();setSound(next)}}>{sound?<Volume2 size={13}/>:<VolumeX size={13}/>}</button><button type="button" onClick={()=>setPaused(v=>!v)}>{paused?'재생':'애니메이션 멈춤'}</button>{onCancel&&<button type="button" onClick={onCancel}>취소</button>}</span>
  </div>;
 }

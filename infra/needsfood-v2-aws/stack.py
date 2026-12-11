@@ -13,6 +13,7 @@ class NeedsFoodV2WebStack(cdk.Stack):
     def __init__(self, scope: Construct, construct_id: str, **kwargs) -> None:
         super().__init__(scope, construct_id, **kwargs)
         image_tag = cdk.CfnParameter(self, "WebImageTag", type="String", default="v2-needsfood-1a9ea72")
+        public_origins = cdk.CfnParameter(self, "PublicOrigins", type="String", default="https://dduns55yi3tqy.cloudfront.net")
         secret_name = cdk.CfnParameter(self, "SecretName", type="String", default="needsfood-v2/openai")
         desired_count = cdk.CfnParameter(self, "DesiredCount", type="Number", default=0, min_value=0, max_value=2)
         # The repository may already exist after a rolled-back first create;
@@ -34,7 +35,7 @@ class NeedsFoodV2WebStack(cdk.Stack):
                 image=ecs.ContainerImage.from_ecr_repository(repository, image_tag.value_as_string), container_port=8510,
                 container_name="needsfood-v2", log_driver=ecs.LogDrivers.aws_logs(stream_prefix="needsfood-v2", log_group=log_group),
                 secrets={"OPENAI_API_KEY": ecs.Secret.from_secrets_manager(secret, "OPENAI_API_KEY"), "COCKPIT_ACCESS_TOKEN": ecs.Secret.from_secrets_manager(secret, "COCKPIT_ACCESS_TOKEN")},
-                environment={"OPENAI_MODEL": "gpt-4.1-mini", "OPENAI_REALTIME_MODEL": "gpt-realtime-2.1", "OPENAI_REALTIME_VOICE": "marin", "V2_REQUIRE_LOGIN": "0", "V2_LOCAL_AI_NO_TOKEN": "0", "V2_SQLITE_PATH": "/tmp/needs_food_v2_demo.db"},
+                environment={"NEEDSFOOD_PUBLIC_ORIGINS": public_origins.value_as_string, "OPENAI_MODEL": "gpt-4.1-mini", "OPENAI_REALTIME_MODEL": "gpt-realtime-2.1", "OPENAI_REALTIME_VOICE": "marin", "V2_REQUIRE_LOGIN": "0", "V2_LOCAL_AI_NO_TOKEN": "0", "V2_SQLITE_PATH": "/tmp/needs_food_v2_demo.db"},
             ),
         )
         service.target_group.configure_health_check(path="/api/health", healthy_http_codes="200", interval=cdk.Duration.seconds(30), timeout=cdk.Duration.seconds(5), healthy_threshold_count=2, unhealthy_threshold_count=5)

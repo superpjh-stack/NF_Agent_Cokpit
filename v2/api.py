@@ -160,7 +160,10 @@ def create_app(repository=None, static_dir: Path | None = None):
         )
         registry = NeedsFoodToolRegistry(app.state.repo)
         realtime_tools = [{'type':'function','name':'analyze_manufacturing_question','description':'니즈푸드 질문 전체를 LangGraph로 조회·분석한다.','parameters':{'type':'object','properties':{'question':{'type':'string'},'lot_id':{'type':['string','null']}},'required':['question','lot_id'],'additionalProperties':False}}]
-        instructions += '\n제조 질문은 analyze_manufacturing_question으로 조회하고 반환된 voice_summary를 읽으세요. 근거 없는 값을 만들지 마세요.'
+        fast_names={'get_inventory_status','get_lot_trace','get_process_measurements','get_shipment_readiness','get_fermentation_status','get_ccp_deviations','search_knowledge'}
+        realtime_tools.extend({k:v for k,v in tool.items() if k!='strict'} for tool in registry.definitions if tool['name'] in fast_names)
+        instructions += '\n단순 재고·기록 조회는 해당 조회 도구를 바로 사용하고, 복합 분석은 analyze_manufacturing_question을 사용하세요. 보통 1~2문장으로 답하고 필요하면 이어서 설명하세요. 조회 전에 짧게 확인 중이라고 알려주세요. 화면 연구노트와 이전 대화를 참고해 후속 질문의 대상을 이해하세요. 분석 도구에는 대상과 기간을 포함한 완결된 질문을 전달하세요. 짧은 맞장구에는 설명을 이어가고 정정에는 새 의도를 따르세요.'
+        instructions += '\n복합 제조 질문은 analyze_manufacturing_question으로 조회하고 반환된 voice_summary를 읽으세요. 근거 없는 값을 만들지 마세요.'
         session = {
             'type': 'realtime',
             'model': os.getenv('OPENAI_REALTIME_MODEL', 'gpt-realtime-2.1'),
@@ -172,7 +175,7 @@ def create_app(repository=None, static_dir: Path | None = None):
                 'input': {
                     'transcription': {'model': 'gpt-4o-mini-transcribe', 'language': 'ko'},
                     'noise_reduction': {'type': 'near_field'},
-                    'turn_detection': {'type': 'semantic_vad', 'eagerness': 'auto', 'create_response': False, 'interrupt_response': True},
+                    'turn_detection': {'type': 'semantic_vad', 'eagerness': 'auto', 'create_response': False, 'interrupt_response': False},
                 },
                 'output': {'voice': os.getenv('OPENAI_REALTIME_VOICE', 'marin')},
             },
@@ -206,7 +209,10 @@ def create_app(repository=None, static_dir: Path | None = None):
             return {'output':json.dumps(answer,ensure_ascii=False)}
         registry = NeedsFoodToolRegistry(app.state.repo)
         output = registry.execute(body.name, body.arguments)
-        return {'output': output}
+        payload=json.loads(output)
+        payload.pop('result',None)
+        payload.update(retrieved_at=stamp(),demo_data=True,source_notice='니즈푸드 가상·미승인 샘플 DB · 기준일 2026-09-03')
+        return {'output':json.dumps(payload,ensure_ascii=False,default=str)}
 
     @app.get('/api/health')
     def health():
@@ -257,7 +263,7 @@ def create_app(repository=None, static_dir: Path | None = None):
     @app.post('/api/studio')
     def studio(body:StudioRequest,request:Request,authorization:str|None=Header(default=None)):
         try:
-            if body.use_ai and body.mode=='ideas':
+            if body.use_ai:
                 if not capacity.acquire(blocking=False):raise HTTPException(429,'다른 요청을 처리 중입니다.')
                 try:
                     with require_ai(authorization,request) as client:return build_studio(app.state.repo,body,client,os.getenv('OPENAI_MODEL') or DEFAULT_MODEL)

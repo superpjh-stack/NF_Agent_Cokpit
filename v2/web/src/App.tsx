@@ -5,6 +5,7 @@ import ReportPanel,{reportTitles} from './components/ReportPanel';
 import {Assistant, type AssistantHandle} from './components/Assistant';
 import {request, type Document, type Row, type Workspace} from './types';
 
+const MOBILE_QUERY='(max-width: 740px), (max-width: 1000px) and (pointer: coarse)';
 type LibraryTab = 'knowledge' | 'data';
 type SidePanel = 'library' | 'questions' | null;
 type RecommendationTab = '데이터 대시보드' | '지식베이스' | '복합질문';
@@ -21,6 +22,11 @@ const cleanDocumentName = (filename:string) => filename.replace(/^NF-KB-\d+_/, '
 
 export default function App() {
   const [view,setView]=useState<'chat'|'studio'|'reports'>('chat');
+  const [research,setResearch]=useState('');
+  const [mobile,setMobile]=useState(()=>matchMedia(MOBILE_QUERY).matches);
+  const [viewportHeight,setViewportHeight]=useState(()=>window.visualViewport?.height||window.innerHeight);
+  useEffect(()=>{const media=matchMedia(MOBILE_QUERY);const resize=()=>{setMobile(media.matches);setViewportHeight(window.visualViewport?.height||window.innerHeight)};media.addEventListener('change',resize);window.addEventListener('resize',resize);window.visualViewport?.addEventListener('resize',resize);return()=>{media.removeEventListener('change',resize);window.removeEventListener('resize',resize);window.visualViewport?.removeEventListener('resize',resize)}},[]);
+  useEffect(()=>{if(mobile){setSidePanel(null);setSelectedDocument(null)}},[mobile]);
   const assistant = useRef<AssistantHandle>(null);
   const [data, setData] = useState<Workspace|null>(null);
   const [documents, setDocuments] = useState<Document[]>([]);
@@ -45,6 +51,7 @@ export default function App() {
     catch { return []; }
   });
 
+  useEffect(()=>setResearch(''),[token]);
   function load() {
     setLoading(true); setError('');
     Promise.all([request<Workspace>('/workspace'), request<Document[]>('/documents')])
@@ -77,7 +84,7 @@ export default function App() {
   if (loading) return <div className="state-page"><LoaderCircle className="spin"/><h1>니즈푸드 제조 기록을 준비하고 있습니다.</h1></div>;
   if (error || !data) return <div className="state-page" role="alert"><CircleAlert/><h1>기록을 불러오지 못했습니다.</h1><p>{error}</p><button className="primary-button" onClick={load}>다시 연결</button></div>;
 
-  return <div className="needsfood-app">
+  return <div className={"needsfood-app"+(mobile?" mobile-chat-only":"")} style={mobile?{height:viewportHeight}:undefined}>
     <header className="app-header">
       <div className="brand"><span className="brand-mark"><Leaf size={22}/></span><div><strong>니즈푸드 에이전트</strong><small>생산 · 품질 · 납품 · V3</small></div></div>
       <div className="record-status"><span>{data.meta.demo_data ? '샘플 기록 기준' : '기록 기준일'}</span><strong>{data.meta.as_of}</strong></div>
@@ -91,7 +98,7 @@ export default function App() {
         <section className="recommend-section"><h3>보고서 리스트</h3><ol>{Object.values(reportTitles).map((title,i)=><li key={title}><button onClick={()=>{setContextLot('');setView('chat');assistant.current?.ask(title+' 만들어줘','');setSidePanel(null)}}><span>{i+1}</span>{title}</button></li>)}</ol></section><section className="history-section"><h3><History size={17}/>최근 질문 <span>{history.length}</span></h3>{history.length ? <div className="history-list">{history.map((question, index) => <button key={`${question}-${index}`} onClick={() => ask(question)}><span>{question}</span><ChevronRight size={15}/></button>)}</div> : <p className="empty-note">이 세션에서 질문하면 여기에 쌓입니다.</p>}</section>
         <section className="recommend-section"><h3><Sparkles size={17}/>추천 질문</h3><div className="recommend-tabs" role="tablist" aria-label="질문 예시 분류">{(['데이터 대시보드','지식베이스','복합질문'] as RecommendationTab[]).map(tab=><button key={tab} role="tab" aria-selected={recommendationTab===tab} className={recommendationTab===tab?'active':''} onClick={()=>setRecommendationTab(tab)}>{tab}</button>)}</div><ol>{recommendations.map((question, index) => <li key={question}><button onClick={() => ask(question)}><span>{String(index + 1).padStart(2, '0')}</span>{question}</button></li>)}</ol></section>
       </aside>
-      <main className="conversation-panel"><nav className="work-tabs" aria-label="작업 화면">{([['chat','대화'],['studio','연구소'],['reports','보고서']] as const).map(([key,label])=><button key={key} aria-selected={view===key} onClick={()=>setView(key)}>{label}</button>)}</nav>{view==='studio'&&<div className="v3-workspace"><FoodStudio key={token} token={token} workspace={data}/></div>}{view==='reports'&&<div className="v3-workspace"><ReportPanel key={token} token={token}/></div>}<div className="chat-view" hidden={view!=='chat'}><Assistant active={view==='chat'} ref={assistant} data={data} token={token} user={null} lot={contextLot} onLot={setContextLot} onSettings={() => { setTokenDraft(token); setSettings(true); }} onSave={() => setSettings(true)} work={null} open={false} onClose={() => {}} onQuestion={rememberQuestion}/></div></main>
+      <main className="conversation-panel"><nav className="work-tabs" aria-label="작업 화면">{([['chat','대화'],['studio','연구소'],['reports','보고서']] as const).map(([key,label])=><button key={key} aria-selected={view===key} onClick={()=>setView(key)}>{label}</button>)}</nav>{!mobile&&view==='studio'&&<div className="v3-workspace"><FoodStudio key={token} token={token} workspace={data} onResearch={setResearch} onSettings={()=>{setTokenDraft(token);setSettings(true)}}/></div>}{!mobile&&view==='reports'&&<div className="v3-workspace"><ReportPanel key={token} token={token}/></div>}<div className="chat-view" hidden={!mobile&&view!=='chat'}><Assistant compact={mobile} research={research} onReset={()=>setResearch('')} active={mobile||view==='chat'} ref={assistant} data={data} token={token} user={null} lot={contextLot} onLot={setContextLot} onSettings={() => { setTokenDraft(token); setSettings(true); }} onSave={() => setSettings(true)} work={null} open={false} onClose={() => {}} onQuestion={rememberQuestion}/></div></main>
 
       <aside className={`library-panel ${sidePanel === 'library' ? 'mobile-open' : ''}`}>
         <div className="side-heading"><div><span>연결된 자료</span><h2>지식베이스 · DB</h2></div><button className="icon-button mobile-close" aria-label="자료 패널 닫기" onClick={() => setSidePanel(null)}><X size={18}/></button></div>
