@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 
 import aws_cdk as cdk
+from aws_cdk import aws_dynamodb as dynamodb, aws_iam as iam
 from aws_cdk import aws_cloudfront as cloudfront, aws_cloudfront_origins as origins, aws_ec2 as ec2, aws_ecr as ecr, aws_ecs as ecs, aws_ecs_patterns as ecs_patterns, aws_logs as logs, aws_secretsmanager as secretsmanager
 from constructs import Construct
 
@@ -23,6 +24,8 @@ class NeedsFoodV2WebStack(cdk.Stack):
         # Reuse the existing validated VPC because this account has reached its
         # VPC/Internet Gateway quota. ECS, ALB, and CloudFront remain separate.
         vpc = ec2.Vpc.from_lookup(self, "Vpc", vpc_id=os.getenv("VPC_ID", "vpc-03631c904fc436c68"))
+        prep_table = dynamodb.Table(self, "DailyPrepPlans", partition_key=dynamodb.Attribute(name="workspace", type=dynamodb.AttributeType.STRING), sort_key=dynamodb.Attribute(name="id", type=dynamodb.AttributeType.STRING), billing_mode=dynamodb.BillingMode.PAY_PER_REQUEST, point_in_time_recovery_specification=dynamodb.PointInTimeRecoverySpecification(point_in_time_recovery_enabled=True), removal_policy=cdk.RemovalPolicy.RETAIN)
+        prep_table.node.default_child.override_logical_id("DailyPrepPlans")
         cluster = ecs.Cluster(self, "Cluster", vpc=vpc, cluster_name="needsfood-v2")
         log_group = logs.LogGroup(self, "WebLogs", retention=logs.RetentionDays.TWO_WEEKS, removal_policy=cdk.RemovalPolicy.RETAIN)
         service = ecs_patterns.ApplicationLoadBalancedFargateService(
@@ -35,9 +38,14 @@ class NeedsFoodV2WebStack(cdk.Stack):
                 image=ecs.ContainerImage.from_ecr_repository(repository, image_tag.value_as_string), container_port=8510,
                 container_name="needsfood-v2", log_driver=ecs.LogDrivers.aws_logs(stream_prefix="needsfood-v2", log_group=log_group),
                 secrets={"OPENAI_API_KEY": ecs.Secret.from_secrets_manager(secret, "OPENAI_API_KEY"), "COCKPIT_ACCESS_TOKEN": ecs.Secret.from_secrets_manager(secret, "COCKPIT_ACCESS_TOKEN")},
-                environment={"NEEDSFOOD_PUBLIC_ORIGINS": public_origins.value_as_string, "OPENAI_MODEL": "gpt-4.1-mini", "OPENAI_REALTIME_MODEL": "gpt-realtime-2.1", "OPENAI_REALTIME_VOICE": "marin", "V2_REQUIRE_LOGIN": "0", "V2_LOCAL_AI_NO_TOKEN": "0", "V2_SQLITE_PATH": "/tmp/needs_food_v2_demo.db"},
+                environment={"NEEDSFOOD_PREP_TABLE": prep_table.table_name, "NEEDSFOOD_PUBLIC_ORIGINS": public_origins.value_as_string, "OPENAI_MODEL": "gpt-4.1-mini", "OPENAI_REALTIME_MODEL": "gpt-realtime-2.1", "OPENAI_REALTIME_VOICE": "marin", "V2_REQUIRE_LOGIN": "0", "V2_LOCAL_AI_NO_TOKEN": "0", "V2_SQLITE_PATH": "/tmp/needs_food_v2_demo.db"},
             ),
         )
+        prep_policy = iam.Policy(self, "DailyPrepAccess", statements=[iam.PolicyStatement(actions=["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Query"], resources=[prep_table.table_arn])])
+        prep_policy.node.default_child.override_logical_id("DailyPrepAccess")
+        prep_policy.attach_to_role(service.task_definition.task_role)
+        service.service.node.add_dependency(prep_policy)
+        cdk.CfnOutput(self, "DailyPrepTable", value=prep_table.table_name)
         service.target_group.configure_health_check(path="/api/health", healthy_http_codes="200", interval=cdk.Duration.seconds(30), timeout=cdk.Duration.seconds(5), healthy_threshold_count=2, unhealthy_threshold_count=5)
         headers = cloudfront.ResponseHeadersPolicy(self, "SecurityHeaders", security_headers_behavior=cloudfront.ResponseSecurityHeadersBehavior(
             content_type_options=cloudfront.ResponseHeadersContentTypeOptions(override=True),

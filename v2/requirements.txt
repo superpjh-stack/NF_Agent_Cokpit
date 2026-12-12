@@ -14,3 +14,5 @@ openpyxl==3.1.5
 reportlab==4.4.10
 et-xmlfile==2.0.0
 pillow==13.0.0
+
+boto3>=1.35,<2

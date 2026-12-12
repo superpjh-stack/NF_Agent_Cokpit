@@ -25,3 +25,11 @@
 `node v2/tests/voice-conversation.cjs`. 브라우저 검증은 `PLAYWRIGHT_MODULE`,
 `PLAYWRIGHT_CHANNEL`, `NEEDSFOOD_URL`을 지정해 `browser-voice-upgrade.cjs`와
 `browser-mobile-upgrade.cjs`를 실행한다. 브라우저 음성 검증은 WebRTC 이벤트 모의 테스트다.
+
+## V4 하루 급식 준비
+
+`DailyPrepPlans` DynamoDB 테이블과 `DailyPrepAccess` IAM 정책을 추가한다.
+태스크에는 `NEEDSFOOD_PREP_TABLE`을 주입하고 GetItem/PutItem/Query만 허용한다.
+DynamoDB는 요청량 기반 과금, 시점 복구, 삭제 보존을 사용한다.
+V4 이미지와 테이블·권한을 같은 변경 세트에서 배포해야 한다.
+사용법과 데이터 한계는 [DAILY_PREP.md](../../v2/DAILY_PREP.md)를 참고한다.

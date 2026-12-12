@@ -27,7 +27,7 @@ from v2.compound import analyze, resolve_lot
 from v2.wake import WAKE_POLICY, calls_agent, addressed_question
 from v2.domain import demo_answer, EvidenceRegistry
 from v2.chat_service import run_chat
-from v2 import reports
+from v2 import reports, daily_prep
 from v2.studio import StudioRequest,build_studio
 from v2.metrics import create_tables, install_metrics
 from v2.work import WorkStore, install_work, stamp
@@ -63,15 +63,17 @@ def create_app(repository=None, static_dir: Path | None = None):
             selected_repository = NeedsFoodRepository(selected_repository)
         app.state.repo = selected_repository
         app.state.work = WorkStore(app.state.repo)
+        app.state.prep_store = daily_prep.create_store(app.state.repo)
         create_tables(app.state.repo)
         yield
 
-    app = FastAPI(title='Needs Food Operations API', version='3.0.0', lifespan=lifespan)
+    app = FastAPI(title='Needs Food Operations API', version='4.0.0', lifespan=lifespan)
     capacity = BoundedSemaphore(3)
     voice_capacity = BoundedSemaphore(3)
     install_work(app)
     install_metrics(app)
     reports.install(app)
+    daily_prep.install(app)
 
     @app.middleware('http')
     async def boundaries(request, call_next):
@@ -217,13 +219,13 @@ def create_app(repository=None, static_dir: Path | None = None):
     @app.get('/api/health')
     def health():
         app.state.repo.dashboard()
-        return {'status': 'ok', 'version': '3.0.0'}
+        return {'status': 'ok', 'version': '4.0.0'}
 
     @app.get('/api/workspace')
     def workspace(request: Request):
         repo = app.state.repo
         local_dev_ai = bool(os.getenv('OPENAI_API_KEY')) and local_ai_allowed(request)
-        return {'kpi': repo.dashboard(), 'lots': repo.all_lots(), 'fermentation': repo.fermentation_status(None), 'ccp': repo.ccp_deviations(None), 'inventory': repo.inventory_status(None, False), 'shipments': repo.shipment_readiness(None), 'rules': repo.get_rules(), 'tables': repo.table_inventory(), 'questions': {group: [addressed_question(q) for q in questions] for group, questions in QUESTION_GROUPS.items()}, 'meta': {'wake': WAKE_POLICY, 'company': '니즈푸드 제조 AI', 'version': '3.0', 'demo_data': True, 'as_of': '2026-09-03', 'backend': 'PostgreSQL + pgvector' if isinstance(repo, PostgresRepository) else 'SQLite', 'ai_configured': bool(os.getenv('OPENAI_API_KEY') and (os.getenv('COCKPIT_ACCESS_TOKEN') or local_dev_ai)), 'local_dev_ai': local_dev_ai, 'model': os.getenv('OPENAI_MODEL') or DEFAULT_MODEL, 'retrieved_at': stamp()}}
+        return {'kpi': repo.dashboard(), 'lots': repo.all_lots(), 'fermentation': repo.fermentation_status(None), 'ccp': repo.ccp_deviations(None), 'inventory': repo.inventory_status(None, False), 'shipments': repo.shipment_readiness(None), 'rules': repo.get_rules(), 'tables': repo.table_inventory(), 'questions': {group: [addressed_question(q) for q in questions] for group, questions in QUESTION_GROUPS.items()}, 'meta': {'wake': WAKE_POLICY, 'company': '니즈푸드 제조 AI', 'version': '4.0', 'demo_data': True, 'as_of': '2026-09-03', 'backend': 'PostgreSQL + pgvector' if isinstance(repo, PostgresRepository) else 'SQLite', 'ai_configured': bool(os.getenv('OPENAI_API_KEY') and (os.getenv('COCKPIT_ACCESS_TOKEN') or local_dev_ai)), 'local_dev_ai': local_dev_ai, 'model': os.getenv('OPENAI_MODEL') or DEFAULT_MODEL, 'retrieved_at': stamp()}}
 
     @app.get('/api/lots/{lot_id}')
     def detail(lot_id: str):
