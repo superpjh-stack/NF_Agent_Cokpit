@@ -1,5 +1,5 @@
 import {useEffect,useRef,useState} from 'react';
-import {ArrowLeft,ArrowRight,CalendarDays,Check,ClipboardList,Download,FileCheck2,LoaderCircle,Plus,RefreshCw,Trash2,UtensilsCrossed} from 'lucide-react';
+import {ArrowLeft,ArrowRight,CalendarDays,Check,ClipboardList,Download,FileCheck2,LoaderCircle,Plus,RefreshCw,Trash2} from 'lucide-react';
 import {apiRequest,ApiError} from '../apiClient';
 import {apiPath} from '../apiPath';
 import {clientId} from '../types';
@@ -40,8 +40,8 @@ export default function DailyPrep({token,local=false,onSettings,onDiscuss,onBack
  async function download(){if(!plan)return;await run('내보내는 중',async()=>{const r=await fetch(apiPath(`/api/prep/plans/${plan.id}/xlsx`),{headers:{Authorization:'Bearer '+token}});if(!r.ok){const e=await r.json();throw new ApiError(e.detail||'다운로드하지 못했습니다.',r.status)}const url=URL.createObjectURL(await r.blob());const a=document.createElement('a');a.href=url;a.download=`급식준비-${plan.input.service_date}-v${plan.version}.xlsx`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)})}
  function discuss(){if(!plan)return;onDiscuss('하루 급식 준비안의 누락과 다음 확인 순서를 설명해줘. 자료는 가상 샘플이며 실제 실행·승인 기록이 아니다.\n'+JSON.stringify({input:plan.input,result:plan.result,tasks:plan.tasks}))}
  if(loading)return <div className="prep-loading"><LoaderCircle className="spin"/>하루 급식 준비를 열고 있어요.</div>;
- return <div className="daily-prep">
-  <header className="prep-heading"><div>{onBack&&<button className="prep-back" onClick={onBack}><ArrowLeft size={16}/>대화로</button>}<span className="prep-eyebrow">NEEDS FOOD · DAILY PREP / V4</span><h1>하루 급식 준비</h1><p>식수를 정하면, 원료부터 포장까지 준비할 일을 정리해요.</p></div><span className="prep-mark" aria-hidden="true"><UtensilsCrossed size={30}/></span></header>
+ return <div className="report-panel daily-prep">
+  <header className="prep-heading"><div>{onBack&&<button className="prep-back" onClick={onBack}><ArrowLeft size={16}/>대화로</button>}<h1>하루 급식 준비</h1><p>식수를 정하면, 원료부터 포장까지 준비할 일을 정리해요.</p></div></header>
   <p className="prep-source">샘플 자료로 검토하는 서비스입니다. 승인 레시피·현재 사용가능 재고와 실제 발주·배포 연결이 필요합니다.</p>
   {!canSave&&<div className="prep-connect"><span>접근 코드를 연결하면 준비안을 저장하고 이어서 검토할 수 있어요.</span><button onClick={onSettings}>연결 설정</button></div>}
   {error&&<div className="prep-error" role="alert"><span>{error}</span>{plan&&<button disabled={!!busy} onClick={()=>void open(plan.id)}>최신 준비안 불러오기</button>}{!plan&&canSave&&<button onClick={onSettings}>연결 설정</button>}</div>}
